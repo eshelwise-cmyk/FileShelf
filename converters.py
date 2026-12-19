@@ -8,13 +8,16 @@ install folder, so a freshly installed tool works without restarting Windows.
 from __future__ import annotations
 
 import glob
+import hashlib
 import os
+import platform
 import re
 import shutil
 import subprocess
 import tempfile
 import threading
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Callable
 
@@ -80,7 +83,11 @@ TOOLS: dict[str, Tool] = {
         "pandoc",
         "JohnMacFarlane.Pandoc",
         ("pandoc",),
-        (rf"{_LOCAL}\Pandoc\pandoc.exe", rf"{_PF}\Pandoc\pandoc.exe"),
+        (
+            rf"{_LOCAL}\Pandoc\pandoc.exe",
+            rf"{_PF}\Pandoc\pandoc.exe",
+            str(DATA_DIR / "tools" / "pandoc*" / "bin" / "pandoc"),
+        ),
     ),
     "soffice": Tool(
         "LibreOffice",
@@ -143,13 +150,35 @@ def _install_command(tool: Tool) -> list[str]:
     ]
 
 
+# Homebrew can't supply Pandoc on Intel Macs, so use Pandoc's own download there.
+_PANDOC_URL = "https://github.com/jgm/pandoc/releases/download/3.15/pandoc-3.15-x86_64-macOS.zip"
+_PANDOC_SHA256 = "90e0c66d00fb4dd2333c11d26498f57093548a68e58a1d0f5ffe874dd8624ca8"
+
+
+def _install_pandoc_intel_mac() -> None:
+    tools = DATA_DIR / "tools"
+    tools.mkdir(parents=True, exist_ok=True)
+    package = tools / "pandoc.zip"
+    try:
+        _run(["/usr/bin/curl", "--fail", "--silent", "--show-error", "--location",
+              "--proto", "=https", "--output", str(package), _PANDOC_URL])
+        if hashlib.sha256(package.read_bytes()).hexdigest() != _PANDOC_SHA256:
+            raise ConversionError("The Pandoc download was damaged, so it wasn't used. Try again.")
+        _run(["/usr/bin/ditto", "-x", "-k", str(package), str(tools)])
+    finally:
+        package.unlink(missing_ok=True)
+
+
 def install_tool(tool: Tool) -> None:
     """Install one converter with the system's package manager (winget or Homebrew)."""
-    command = _install_command(tool)
     error = ""
     try:
-        _run(command)
-    except ConversionError as e:
+        if tool.exe == "pandoc" and system.IS_MAC and platform.machine() == "x86_64":
+            _install_pandoc_intel_mac()
+        else:
+            command = _install_command(tool)
+            error = _run(command).strip()[-300:]  # shown only if it can't be found afterwards
+    except (ConversionError, OSError) as e:
         error = str(e)
     if tool in missing_tools():  # "already installed" can be reported as a failure too
         raise ConversionError(f"{tool.name} could not be installed.\n{error}".strip())
@@ -243,7 +272,37 @@ MARKUP_PDF_IN = {"md", "html", "txt", "rst", "epub", "tex", "org"}
 # its result(s) into that folder.
 
 
-def _magick(src: Path, target: str, out: Path) -> None:
+@lru_cache(maxsize=4)
+def _magick_has_exr(magick: str) -> bool:
+    return re.search(r"^\s*EXR\*?\s+\S+\s+rw", _run([magick, "-list", "format"]), re.M) is not None
+
+
+def _exr_picture(src: Path, target: str, out: Path) -> None:
+    """EXR through FFmpeg, for ImageMagick builds without it, such as Homebrew's."""
+    exe = find_tool("ffmpeg")
+    step = out.parent / "step"
+    step.mkdir()
+    png = step / "picture.png"
+    if ext_of(src) != "exr":
+        _run([find_tool("magick"), _plain_source(src, target, out), "-colorspace", "sRGB",
+              "-depth", "16", "PNG48:picture.png" if ext_of(src) == "jpg" else "PNG64:picture.png"], cwd=step)
+        stream = media.probe(_run, exe, png)[0]
+        _run_tries(exe, [["-i", str(png), *media.png_to_exr_picture(stream), "-update", "1",
+                          str(step / "picture.exr")]])
+        (step / "picture.exr").rename(out / f"{src.stem}.exr")
+        return
+    exr = shutil.copyfile(src, step / "picture.exr")
+    stream = media.probe(_run, exe, exr)[0]
+    fed = media.half_feed(stream, ["-i", str(exr)], "1")
+    feeder, inp = fed or (None, ["-i", str(exr)])
+    look = media.exr_picture_to_png(stream, fed is not None)
+    _run_tries(exe, [[*inp, "-vf", look, "-frames:v", "1", "-update", "1", str(png)]], feeder)
+    named = step / f"{src.stem}.png"
+    png.rename(named)
+    _magick(named, target, out)
+
+
+def _plain_source(src: Path, target: str, out: Path) -> str:
     source = str(src)
     if "%" in source:  # ImageMagick can read "%d" as a frame number here too
         source = str(shutil.copyfile(src, out.parent / f"source{src.suffix}"))
@@ -251,6 +310,14 @@ def _magick(src: Path, target: str, out: Path) -> None:
             source = os.path.relpath(source, out)
     if ext_of(src) in {"gif", "webp"} and target not in {"gif", "webp"}:
         source += "[0]"  # first frame only, not one file per frame
+    return source
+
+
+def _magick(src: Path, target: str, out: Path) -> None:
+    if "exr" in {ext_of(src), target} and not _magick_has_exr(find_tool("magick")):
+        _exr_picture(src, target, out)
+        return
+    source = _plain_source(src, target, out)
     opts: list[str] = []
     if ext_of(src) == "exr":  # linear light; everything else here is display-ready sRGB
         opts += ["-set", "colorspace", "RGB", "-colorspace", "sRGB"]
@@ -258,6 +325,8 @@ def _magick(src: Path, target: str, out: Path) -> None:
         opts += ["-colorspace", "RGB"]
     if target == "dpx":
         opts += ["-depth", "16"]
+    elif target == "exr":
+        opts += ["-compress", "Zip"]  # lossless
     if target in {"jpg", "bmp"}:
         opts += ["-background", "white", "-alpha", "remove", "-alpha", "off"]
     if target == "jpg":
@@ -276,10 +345,30 @@ def _magick(src: Path, target: str, out: Path) -> None:
         p.rename(out / (src.stem + p.name.removeprefix("result")))
 
 
-def _run_tries(exe: str, tries: list[list[str]]) -> None:
+def _run_fed(feeder: list[str], args: list[str]) -> None:
+    """Run two programs, the first one's output going straight into the second."""
+    env = {**os.environ, "PATH": system.tool_path()}
+    with subprocess.Popen(
+        feeder, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+        creationflags=NO_WINDOW, env=env,
+    ) as first:
+        second = subprocess.run(
+            args, stdin=first.stdout, capture_output=True, creationflags=NO_WINDOW, env=env
+        )
+        first.stdout.close()  # if the second stopped early, the first stops too
+    if second.returncode or first.returncode:
+        detail = second.stderr.decode("utf-8", "replace").strip().splitlines()[-6:]
+        raise ConversionError("ffmpeg failed:\n" + ("\n".join(detail) or "couldn't read the frames"))
+
+
+def _run_tries(exe: str, tries: list[list[str]], feeder: list[str] | None = None) -> None:
+    start = [exe, "-hide_banner", "-loglevel", "error"]
     for i, args in enumerate(tries):
         try:
-            _run([exe, "-hide_banner", "-loglevel", "error", "-y", *args])
+            if feeder:
+                _run_fed([*start, *feeder], [*start, "-y", *args])
+            else:
+                _run([*start, "-y", *args])
             return
         except ConversionError:
             if i == len(tries) - 1:
@@ -314,9 +403,17 @@ def _video(
     else:
         suffix, ext = media.EDIT_FORMATS.get(target, ("", target))
         dst = out / f"{name}{suffix}.{ext}"
+    inp = inp or ["-i", str(src)]
+    zscale = media.has_zscale(_run, exe)
+    feeder = None
+    if linear and video and not zscale:
+        rate = inp[inp.index("-framerate") + 1] if "-framerate" in inp else str(fps or 24)
+        fed = media.half_feed(video, inp, rate)
+        if fed:
+            feeder, inp = fed
     try:
-        tries = media.commands(streams, src.with_name(f"{name}.x"), target, dst, inp or ["-i", str(src)], linear,
-                               media.has_zscale(_run, exe))
+        tries = media.commands(streams, src.with_name(f"{name}.x"), target, dst, inp, linear,
+                               zscale, feeder is not None)
     except media.Unsuitable as e:
         raise ConversionError(str(e)) from e
     if not tries:
@@ -325,7 +422,7 @@ def _video(
             if target in media.AUDIO_TARGETS
             else "This file has no video in it."
         )
-    _run_tries(exe, tries)
+    _run_tries(exe, tries, feeder)
     if target == "dnxhr":
         tags = media.describe(video).tags
         space = "bt709" if linear or media.describe(video).rgb else tags.get("color_space")

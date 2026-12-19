@@ -3,12 +3,16 @@
 import array
 import importlib
 import json
+import math
 import os
 import re
+import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 import time
+import traceback
 from pathlib import Path
 
 tmp = Path(tempfile.mkdtemp(prefix="fs-files-")).resolve()
@@ -64,10 +68,13 @@ def psnr(a, b, fmt):
 
 def section(name, fn):
     print(f"\n== {name}", flush=True)
+    began = time.time()
     try:
         fn()
     except Exception as e:
-        check(f"{name} ran", False, f"{type(e).__name__}: {e}")
+        where = traceback.extract_tb(e.__traceback__)[-1]
+        check(f"{name} ran", False, f"{type(e).__name__} at line {where.lineno}: {e}".replace("\n", " | "))
+    print(f"note: {name} took {time.time() - began:.0f}s", flush=True)
 
 
 # ---------------------------------------------------------------- linked originals
@@ -188,7 +195,8 @@ section("linked originals and shelf location", linking)
 
 # ---------------------------------------------------------------- frames
 
-PIC = ("gradients=s=960x540:d=0.5:r=24000/1001:n=6:speed=0.02:seed=7,format=gbrp,noise=alls=5:allf=t,"
+# Fixed colors, from near black to near white. FFmpeg picks random ones otherwise.
+PIC = ("gradients=s=960x540:d=0.5:r=24000/1001:n=6:speed=0.02:seed=7:c0=0x020203:c1=0x0c0807:c2=0x2a5a38:c3=0xb05a30:c4=0x4a62c0:c5=0xf0ece4,format=gbrp,noise=alls=5:allf=t,"
        "scale=1280:720:flags=bicubic,format=gbrp16le")
 out = tmp / "out 100%d"  # a percent sign must not confuse the frame numbering
 out.mkdir()
@@ -226,41 +234,100 @@ def linear():
     yuv = out / "graded.mov"
     run(ff, "-y", "-i", src12, "-vf", "scale=out_color_matrix=bt709:flags=accurate_rnd,format=yuv422p10le,setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv",
         "-c:v", "prores_ks", "-profile:v", "3", "-an", yuv)
-    folder = c.convert(yuv, "exr", out)[0]
-    back = c.convert(folder, "mkv", out, "23.976")[0]
-    q = psnr(yuv, back, "gbrp16le")
-    check("video -> EXR -> video", q > 50, f"{q:.1f} dB")
     real = media.has_zscale
-    media.has_zscale = lambda *a: False
-    q = psnr(yuv, c.convert(folder, "mkv", out, "23.976")[0], "gbrp16le")
+    zscale = [False] + ([True] if real(c._run, ff) else [])
+    tones = {  # the hard cases: deep shadows and pure colors
+        "dark": "c0=0x000040:c1=0x000000:c2=0x300000:c3=0x002000:c4=0x100018:c5=0x060606",
+        "vivid": "c0=0xff0000:c1=0x0000ff:c2=0x00ff00:c3=0xff00ff:c4=0x00ffff:c5=0xffff00",
+        "graded": None,
+    }
+    for name, colors in tones.items():
+        clip = yuv
+        if colors:
+            clip = out / f"{name}.mov"
+            run(ff, "-y", "-f", "lavfi", "-i", f"gradients=s=1280x720:d=0.2:r=24000/1001:n=6:seed=3:{colors}",
+                "-vf", "scale=out_color_matrix=bt709:flags=accurate_rnd,format=yuv422p10le,setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv",
+                "-c:v", "prores_ks", "-profile:v", "3", clip)
+        for way in zscale:
+            media.has_zscale = lambda *a, way=way: way
+            folder = c.convert(clip, "exr", out)[0]
+            q = psnr(clip, c.convert(folder, "mkv", out, "23.976")[0], "gbrp16le")
+            check(f"video -> EXR -> video, {name}, zscale {way}", q > 60, f"{q:.1f} dB")
+            # 32-bit float EXRs, and ones with transparency, take other routes
+            if name == "graded":
+                seq = sequences.find(folder)
+                deep = out / f"deep_{way}"
+                deep.mkdir()
+                str_ = lambda p: str(p).replace("%", "%%")
+                run(ff, "-y", "-i", clip, "-vf", "scale=flags=lanczos+accurate_rnd+full_chroma_int+full_chroma_inp:out_range=full,format=gbrpf32le,"
+                    "geq=r=pow(max(r(X\\,Y)\\,0)\\,2.4):g=pow(max(g(X\\,Y)\\,0)\\,2.4):b=pow(max(b(X\\,Y)\\,0)\\,2.4)", "-c:v", "exr", "-format", "float", str_(deep) + "/f.%04d.exr")
+                q = psnr(clip, c.convert(deep, "mkv", out, "23.976")[0], "gbrp16le")
+                check(f"32-bit EXR -> video, zscale {way}", q > 60, f"{q:.1f} dB")
+                clear = out / f"clear_{way}"
+                clear.mkdir()
+                run(ff, "-y", "-start_number", seq.first, "-i", seq.pattern, "-frames:v", "3", "-vf", "format=gbrapf32le,colorchannelmixer=aa=0.5", "-c:v", "exr", "-format", "half", str_(clear) + "/c.%04d.exr")
+                mov = c.convert(clear, "prores", out, "24")[0]
+                r = subprocess.run([ff, "-v", "error", "-i", str(mov), "-vf", "alphaextract,format=gray16le", "-frames:v", "1", "-f", "rawvideo", "-"], capture_output=True).stdout
+                a = array.array("H", r[:400])[50] / 65535 if len(r) >= 400 else -1
+                check(f"EXR transparency kept, zscale {way}", abs(a - 0.5) < 0.01, f"{a:.3f}, want 0.5")
     media.has_zscale = real
-    check("the same without zscale", q > 50, f"{q:.1f} dB")
     grey = out / "grey.mkv"
     run(ff, "-y", "-f", "lavfi", "-i", "color=gray:s=1280x720:d=0.1:r=24", "-vf", "format=gbrp12le,lutrgb=r=2048:g=2048:b=2048", "-c:v", "ffv1", grey)
     f = sequences.find(c.convert(grey, "exr", out)[0])
 
+    def pixel(p):
+        """Red, green and blue exactly as stored, without any conversion by FFmpeg."""
+        v = video(p)
+        half = "f16" in v["pix_fmt"]
+        r = subprocess.run([ff, "-v", "error", "-i", str(p), "-frames:v", "1", "-f", "rawvideo", "-"], capture_output=True)
+        plane = v["width"] * v["height"]
+        if len(r.stdout) < plane * 3 * (2 if half else 4):
+            raise RuntimeError(f"FFmpeg can't read {Path(p).name}: {r.stderr.decode(errors='replace')[-600:]}")
+        nums = struct.unpack_from(f"<{plane * 3}{'e' if half else 'f'}", r.stdout)
+        return [nums[2 * plane + 50], nums[50], nums[plane + 50]]
+
     def value(p):
-        r = subprocess.run([ff, "-v", "error", "-i", str(p), "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "gbrpf32le", "-"], capture_output=True).stdout
-        return array.array("f", r[:400])[50]
+        return pixel(p)[1]
 
     check("EXR video frames hold linear light", abs(value(f.frame(f.first)) - 0.5**2.4) < 0.002, f"{value(f.frame(f.first)):.4f}, want {0.5**2.4:.4f}")
     hdr = out / "hdr.mov"  # a PQ value of about 1000 nits, ten times SDR white
     run(ff, "-y", "-f", "lavfi", "-i", "color=gray:s=1280x720:d=0.1:r=24", "-vf",
         "format=gbrp12le,lutrgb=r=3079:g=3079:b=3079,scale=out_color_matrix=bt2020nc:out_range=limited,format=yuv422p10le,"
         "setparams=colorspace=bt2020nc:color_primaries=bt2020:color_trc=smpte2084", "-c:v", "prores_ks", "-profile:v", "3", hdr)
-    if media.has_zscale(c._run, ff):
-        f = sequences.find(c.convert(hdr, "exr", out)[0])
-        # Read with ImageMagick: FFmpeg clips 16-bit half files when it converts them.
-        bright = tmp / "bright.exr"
-        bright.write_bytes(f.frame(f.first).read_bytes())
-        got = float(run(im, "identify", "-format", "%[fx:p{5,5}.r]", bright))
-        check("HDR highlights aren't clipped", 9.7 < got < 10.3, f"{got:.2f}, want 10")
-    else:
-        try:
-            c.convert(hdr, "exr", out)
-            check("HDR to EXR is refused rather than clipped", False)
-        except c.ConversionError as e:
-            check("HDR to EXR is refused rather than clipped", "HDR" in str(e), str(e))
+    # Each HDR curve, through zscale (if this FFmpeg has it) and through the spelled-out formulas.
+    hlg = out / "hlg.mov"
+    run(ff, "-y", "-f", "lavfi", "-i", "color=gray:s=1280x720:d=0.1:r=24", "-vf",
+        "format=gbrp12le,lutrgb=r=3500:g=2600:b=1200,scale=out_color_matrix=bt2020nc:out_range=limited,format=yuv422p10le,"
+        "setparams=colorspace=bt2020nc:color_primaries=bt2020:color_trc=arib-std-b67", "-c:v", "prores_ks", "-profile:v", "3", hlg)
+    ways = [False] + ([True] if real(c._run, ff) else [])
+    print("note: zscale in this FFmpeg:", len(ways) == 2)
+    got = {}
+    pq = out / "pq.mov"  # the same colors as the HLG clip
+    run(ff, "-y", "-i", hlg, "-vf", "setparams=color_trc=smpte2084", "-c:v", "prores_ks", "-profile:v", "3", "-color_trc", "smpte2084", pq)
+    for clip in (hdr, pq, hlg):
+        for way in ways:
+            media.has_zscale = lambda *a, way=way: way
+            f = sequences.find(c.convert(clip, "exr", out)[0])
+            got[clip, way] = pixel(f.frame(f.first))
+            shutil.rmtree(f.folder)
+    media.has_zscale = real
+    check("HDR highlights aren't clipped", all(9.7 < v < 10.3 for v in got[hdr, False]), f"{got[hdr, False]}, want 10")
+    # BT.2100 worked out in Python, apart from the code being tested.
+    codes = [3500 / 4095, 2600 / 4095, 1200 / 4095]
+    scene = [v * v / 3 if v <= 0.5 else (math.exp((v - 0.55991073) / 0.17883277) + 0.28466892) / 12 for v in codes]
+    bright_by = 10 * sum(k * v for k, v in zip((0.2627, 0.678, 0.0593), scene)) ** 0.2
+
+    def pq_light(v):
+        e = v ** (1 / 78.84375)
+        return 100 * (max(e - 0.8359375, 0) / (18.8515625 - 18.6875 * e)) ** (1 / 0.1593017578125)
+
+    matrix = ((1.6605, -0.5876, -0.0728), (-0.1246, 1.1329, -0.0083), (-0.0182, -0.1006, 1.1187))
+    for clip, light in ((hlg, [bright_by * v for v in scene]), (pq, [pq_light(v) for v in codes])):
+        want = [sum(k * v for k, v in zip(row, light)) for row in matrix]
+        for way in ways:
+            a = got[clip, way]
+            check(f"HDR {clip.stem.upper()} colors follow the standard, zscale {way}",
+                  all(abs(x - y) < 0.02 * max(want) for x, y in zip(a, want)), f"{a} want {[round(v, 3) for v in want]}")
     plain = tmp / "still.png"
     run(im, "-size", "64x64", "xc:rgb(50%,25%,90%)", "-depth", "16", plain)
     png = out / "still.png"
@@ -268,17 +335,25 @@ def linear():
     gif = out / "still %d.gif"
     gif.write_bytes(c.convert(plain, "gif", tmp)[0].read_bytes())
     check("percent signs in names are kept", c.convert(gif, "png", out)[0].name == "still %d.png")
-    exr = c.convert(png, "exr", out)[0]
-    check("picture -> EXR is linear", abs(value(exr) - 0.0508) < 0.001, f"{value(exr):.4f}, want 0.0508 (25% green)")
-    again = out / "again"
-    again.mkdir()
-    for kind in ("exr", "dpx"):
-        s = c.convert(png, kind, again)[0]
-        p = c.convert(s, "png", again)[0]
-        m = subprocess.run([im, "compare", "-metric", "PSNR", str(png), str(p), "null:"], capture_output=True, text=True).stderr
-        num = float(re.match(r"inf|[\d.]+", m)[0])
-        check(f"picture -> {kind.upper()} -> picture", num > 60 or num == 0, m)
-
+    able = c._magick_has_exr(im)
+    print("note: EXR in this ImageMagick:", able)
+    has = c._magick_has_exr
+    for way in [False] + ([True] if able else []):
+        c._magick_has_exr = lambda exe, way=way: way
+        who = "ImageMagick" if way else "FFmpeg"
+        exr = c.convert(png, "exr", out)[0]
+        want = [((v + 0.055) / 1.055) ** 2.4 for v in (0.5, 0.25, 0.9)]
+        check(f"picture -> EXR is linear, {who}", all(abs(x - y) < 0.002 for x, y in zip(pixel(exr), want)), f"{pixel(exr)}, want {want}")
+        again = out / f"again {who}"
+        again.mkdir()
+        for kind in ("exr", "dpx"):
+            p = c.convert(c.convert(png, kind, again)[0], "png", again)[0]
+            m = subprocess.run([im, "compare", "-metric", "PSNR", str(plain), str(p), "null:"], capture_output=True, text=True).stderr
+            num = float(re.match(r"inf|[\d.]+", m)[0])
+            check(f"picture -> {kind.upper()} -> picture, {who}", num > 60 or num == 0, m)
+        jpg = c.convert(exr, "jpg", again)[0]
+        check(f"EXR -> JPG, {who}", jpg.read_bytes()[:2] == b"\xff\xd8" and jpg.stem == exr.stem)
+    c._magick_has_exr = has
 
 section("EXR linear light", linear)
 

@@ -79,6 +79,7 @@ class Picture:
     height: int
     linear: bool = False  # scene-linear light, as in EXR files
     zscale: bool = True  # FFmpeg's accurate light converter, missing from some builds
+    half_bits: bool = False  # 16-bit floats passed on as plain numbers, see half_feed
 
 
 def probe(run: Callable[[list[str]], str], ffmpeg: str, src: Path) -> list[dict]:
@@ -91,23 +92,102 @@ def has_zscale(run: Callable[[list[str]], str], ffmpeg: str) -> bool:
     return " zscale " in run([ffmpeg, "-hide_banner", "-filters"])
 
 
+# The light in a 16-bit float: sign, 5-bit exponent, 10-bit fraction.
+_HALF = (
+    "if(gte(V,32768),0,if(lt(V,1024),V/16777216,(1+mod(V,1024)/1024)*pow(2,floor(V/1024)-15)))"
+)
+_SRGB = "if(lte(L,0.0031308),12.92*L,1.055*pow(L,1/2.4)-0.055)"
+
+
+def _unpack_half(curve: str, alpha: bool) -> str:
+    planes = _geq(f"65535*min({curve},1)")
+    if alpha:
+        see = _HALF.replace("V", "alpha(X,Y)").replace(",", "\\,")
+        planes += f":a=65535*min({see}\\,1)"
+    return f"{planes},format=gbr{'a' if alpha else ''}p16le"
+
+
+def exr_picture_to_png(stream: dict, half_bits: bool) -> str:
+    """Filter for one EXR picture -> 16-bit sRGB."""
+    alpha = describe(stream).alpha
+    if half_bits:
+        return _unpack_half(_SRGB.replace("L", _HALF), alpha)
+    a = "a" if alpha else ""
+    keep = ":a=alpha(X\\,Y)" if alpha else ""
+    return f"format=gbr{a}pf32le," + _geq(_SRGB.replace("L", "max(V,0)")) + f"{keep},format=gbr{a}p16le"
+
+
+def png_to_exr_picture(stream: dict) -> list[str]:
+    """Arguments for a 16-bit sRGB picture -> linear EXR."""
+    alpha = describe(stream).alpha
+    a, keep = ("a", ":a=alpha(X\\,Y)") if alpha else ("", "")
+    curve = _geq("if(lte(V,0.04045),V/12.92,pow((max(V,0)+0.055)/1.055,2.4))")
+    return ["-vf", f"format=gbr{a}pf32le,{curve}{keep}", "-frames:v", "1",
+            "-c:v", "exr", "-format", "half", "-compression", "zip16"]
+
+
 def _from_linear(pic: Picture) -> str:
-    """Linear light -> Rec.709 video. FFmpeg's "scale" crushes the shadows here."""
+    """Linear light -> Rec.709 video.
+
+    FFmpeg's "scale" isn't used: it crushes the shadows, and turns the 16-bit floats most
+    EXR files have into coarse whole numbers even when it only changes the pixel format.
+    """
+    alpha = "a" if pic.alpha else ""
+    if pic.half_bits:
+        return _unpack_half(f"pow({_HALF},1/2.4)", pic.alpha)
     if pic.zscale:
-        return "zscale=transferin=linear:transfer=bt709"
-    planes = (f"{p}=pow(max({p}(X\\,Y)\\,0)\\,1/2.4)" for p in "rgb")
-    return "geq=" + ":".join(planes)
+        return (
+            "setparams=color_trc=linear:color_primaries=bt709,"
+            f"zscale=transferin=linear:transfer=bt709,format=gbr{alpha}pf32le"
+        )
+    keep = ":a=alpha(X\\,Y)" if pic.alpha else ""
+    return f"format=gbr{alpha}pf32le," + _geq("pow(max(V,0),1/2.4)") + keep
+
+
+def half_feed(stream: dict, inp: list[str], rate: str) -> tuple[list[str], list[str]] | None:
+    """For FFmpeg without zscale: arguments for a first FFmpeg that only unpacks 16-bit
+    float frames, and the input arguments for a second that reads them as plain numbers."""
+    pix_fmt = stream.get("pix_fmt", "")
+    if pix_fmt not in {"gbrpf16le", "gbrapf16le"}:
+        return None
+    size = f"{stream['width']}x{stream['height']}"
+    unpack = [*inp, "-map", "0:v:0", "-f", "rawvideo", "-pix_fmt", pix_fmt, "-"]
+    read = ["-f", "rawvideo", "-pixel_format", pix_fmt.replace("f16", "16"), "-video_size", size]
+    return unpack, [*read, "-framerate", rate, "-i", "-"]
+
+
+def _geq(formula: str) -> str:
+    """One formula for each of red, green and blue; V is the pixel's value."""
+    planes = (f"{p}=" + formula.replace("V", f"{p}(X,Y)") for p in "rgb")
+    return "geq=" + ":".join(planes).replace(",", "\\,")
 
 
 def _to_linear(pic: Picture) -> str:
-    """Video -> linear light with Rec.709 primaries, which is what EXR readers assume."""
-    hdr = pic.tags.get("color_transfer") in {"smpte2084", "arib-std-b67"}
-    if not hdr and pic.tags.get("color_primaries") != "bt2020":
-        return "scale=out_transfer=linear"
-    if not pic.zscale:
-        raise Unsuitable("This FFmpeg can't export HDR footage to EXR without clipping it.")
-    # "scale" would clip everything brighter than SDR white.
-    return "zscale=transfer=linear:primaries=bt709"
+    """Video -> linear light with Rec.709 primaries, which is what EXR readers assume.
+
+    Needs float RGB. FFmpeg's "scale" isn't used: it clips HDR at SDR white and keeps only
+    coarse steps in deep shadows. In HDR, 1.0 is 100 nits.
+    """
+    trc = pic.tags.get("color_transfer")
+    if trc == "arib-std-b67":  # BT.2100 HLG on a 1000-nit display; zscale only approximates it
+        steps = [
+            _geq("if(lte(V,0.5),V*V/3,(exp((V-0.55991073)/0.17883277)+0.28466892)/12)"),
+            _geq("10*V*pow(max(0.2627*r(X,Y)+0.678*g(X,Y)+0.0593*b(X,Y),0.000001),0.2)"),
+        ]
+    elif pic.zscale:
+        curve = "smpte2084" if trc == "smpte2084" else "bt709"
+        steps = [f"zscale=transferin={curve}:transfer=linear", "format=gbrapf32le" if pic.alpha else "format=gbrpf32le"]
+    elif trc == "smpte2084":  # SMPTE ST 2084
+        p = "pow(max(V,0),1/78.84375)"
+        steps = [_geq(f"100*pow(max({p}-0.8359375,0)/(18.8515625-18.6875*{p}),1/0.1593017578125)")]
+    else:
+        steps = [_geq("pow(max(V,0),2.4)")]
+    if pic.tags.get("color_primaries") == "bt2020":
+        steps.append(
+            "colorchannelmixer=rr=1.660491:rg=-0.587641:rb=-0.07285"
+            ":gr=-0.12455:gg=1.1329:gb=-0.008349:br=-0.018151:bg=-0.100579:bb=1.11873"
+        )
+    return ",".join(steps)
 
 
 def describe(s: dict) -> Picture:
@@ -153,8 +233,7 @@ def _filters(pic: Picture, pix_fmt: str, limited: bool, even: bool, deinterlace:
         out = "out_range=full" if rgb_out else "out_color_matrix=bt709:out_range=limited"
         return [
             "-vf",
-            "format=gbrpf32le,setparams=color_trc=linear:color_primaries=bt709,"
-            f"{_from_linear(pic)},format=gbrpf32le,setparams=color_trc=bt709:color_primaries=bt709,"
+            f"{_from_linear(pic)},setparams=color_trc=bt709:color_primaries=bt709,"
             f"scale=flags=lanczos+accurate_rnd+full_chroma_int:{out},"
             f"format={pix_fmt},setparams=color_trc=bt709:color_primaries=bt709"
             + ("" if rgb_out else ":colorspace=bt709"),
@@ -331,6 +410,7 @@ def commands(
     inp: list[str] | None = None,
     linear: bool = False,
     zscale: bool = True,
+    half_bits: bool = False,
 ) -> list[list[str]]:
     """FFmpeg arguments to try in order: an untouched copy first if possible, then an encode."""
     audio = [s for s in streams if s.get("codec_type") == "audio"]
@@ -343,11 +423,15 @@ def commands(
     if target in AUDIO_TARGETS:
         if not audio:
             return []
-        return [[*inp, "-map", "0:a:0", "-vn", *_encode_audio(audio[0], target, 0), str(dst)]]
+        start = [*inp, "-map", "0:a:0", "-vn"]
+        tries = [[*start, *_encode_audio(audio[0], target, 0), str(dst)]]
+        if target == "ogg":  # Homebrew's FFmpeg has no Vorbis encoder; Ogg can hold Opus too
+            tries.append([*start, "-c:a", "libopus", "-b:a", "256k", str(dst)])
+        return tries
 
     if not video:
         return []
-    pic = replace(describe(video[0]), linear=linear, zscale=zscale)
+    pic = replace(describe(video[0]), linear=linear, zscale=zscale, half_bits=half_bits)
     if target == "gif":
         fps = min(25.0, pic.fps)
         graph = (

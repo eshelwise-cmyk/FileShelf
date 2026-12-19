@@ -31,13 +31,17 @@ _PLACES = {
     "REDline": [
         rf"{_PF}\REDCINE-X*\REDline.exe",
         rf"{_PF}\REDCINE-X*\*\REDline.exe",
-        "/Applications/REDCINE-X*/**/REDline",
-        "/Applications/REDCINE-X*.app/Contents/MacOS/REDline",
+        "/Applications/REDCINE-X*/REDline",
+        "/Applications/REDCINE-X*/Contents/MacOS/REDline",
+        "/Applications/REDCINE-X*/*.app/Contents/MacOS/REDline",
     ],
     "art-cmd": [
         rf"{_PF}\ARRI\**\art-cmd.exe",
         rf"{_PF}\art-cmd*\**\art-cmd.exe",
-        "/Applications/**/art-cmd",
+        # Never search all of Applications: that takes minutes.
+        "/Applications/art-cmd",
+        "/Applications/art-cmd*/**/art-cmd",
+        "/Applications/ARRI*/**/art-cmd",
         str(Path.home() / "Downloads" / "art-cmd*" / "**" / "art-cmd.exe"),
     ],
 }
@@ -59,7 +63,7 @@ def find(tool: str) -> str:
         return found
     for pattern in _PLACES[tool]:
         if os.path.isabs(pattern):
-            matches = sorted(glob.glob(pattern, recursive=True))
+            matches = sorted(filter(os.path.isfile, glob.glob(pattern, recursive=True)))
             if matches:
                 return matches[-1]
     raise RawToolMissing(_GET[tool])

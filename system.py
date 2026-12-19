@@ -52,9 +52,28 @@ def isolate_child_programs() -> None:
         ctypes.windll.kernel32.SetDllDirectoryW(None)
 
 
+def _registry_path() -> list[str]:
+    """Windows' current PATH settings. A running app doesn't see what an installer just added."""
+    import winreg
+
+    found = []
+    for root, key in (
+        (winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"),
+        (winreg.HKEY_CURRENT_USER, "Environment"),
+    ):
+        try:
+            with winreg.OpenKey(root, key) as k:
+                found.append(os.path.expandvars(winreg.QueryValueEx(k, "Path")[0]))
+        except OSError:
+            continue
+    return found
+
+
 def tool_path() -> str:
     """PATH for the converters. Mac apps start with a bare one that lacks Homebrew."""
     path = os.environ.get("PATH", "")
+    if IS_WIN:
+        path = os.pathsep.join([path, *_registry_path()])
     if IS_MAC:
         path = os.pathsep.join(["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin", path])
     return path

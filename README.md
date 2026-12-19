@@ -8,19 +8,20 @@ until you need them, and convert them to other formats. By Eshel Wise.
 > Version 1.0.0, the current download, is older than this source. It doesn't have linked files, DNxHR, EXR/DPX, frame
 > folders or R3D/ARRIRAW yet. [Build from source](#develop) to get them.
 >
-> The source also has macOS support for Intel and Apple silicon (M chips), but it **hasn't been run on a Mac yet**.
+> The source also runs on Macs, both Intel and Apple silicon (M chips). It's tested automatically on both with macOS 15,
+> but nobody has used it by hand on a Mac yet. Please report anything odd.
 
 ## Install
 
 **Windows:** double-click `FileShelf.exe`. The app isn't code-signed, so Windows may say "Windows protected
 your PC". Choose **More info**, then **Run anyway**.
 
-**Mac** (macOS 13 or later): unzip, and move FileShelf to Applications. The app isn't notarized by Apple, so the
+**Mac** (tested on macOS 15): unzip, and move FileShelf to Applications. The app isn't notarized by Apple, so the
 first time, open it, then go to **System Settings > Privacy & Security** and choose **Open Anyway**.
 
 If the shelf shows **Set up converters**, click it. FileShelf installs the free programs it uses to convert
 files, with winget on Windows or [Homebrew](https://brew.sh) on a Mac. Homebrew has to be installed first.
-On Intel Macs, Homebrew no longer offers ready-made downloads for everything, so this can take a long time.
+On Intel Macs, Homebrew no longer offers ready-made downloads for everything, so this can take **over an hour**.
 
 ## Use
 
@@ -59,6 +60,7 @@ On Intel Macs, Homebrew no longer offers ready-made downloads for everything, so
 - HDR and color tags, timecode and all audio tracks are kept where the format allows. MKV keeps timecode as a tag, and
   converting it back to MOV restores the timecode track. Sound is saved beside frames as WAV.
 - MP4, WebM and JPG do compress, at very high quality. GIF is limited to 256 colors, and AVI to 8-bit.
+- On a Mac, OGG files usually hold Opus sound instead of Vorbis, because Homebrew's FFmpeg can't make Vorbis.
 
 ## Camera raw
 

@@ -23,6 +23,7 @@ from PySide6.QtWidgets import QWidget
 
 OPEN_MS = 320
 CLOSE_MS = 240
+MAX_STEP_MS = 40  # a slow frame delays the motion instead of swallowing it
 
 
 def open_curve() -> QEasingCurve:
@@ -81,6 +82,7 @@ class TrayAnimator(QObject):
         self._timer = QTimer(self, interval=8, timerType=Qt.TimerType.PreciseTimer)
         self._timer.timeout.connect(self._tick)
         self._start = self._end = 0.0
+        self._elapsed = 0
         self._duration = 1
         self._curve = open_curve()
 
@@ -114,11 +116,13 @@ class TrayAnimator(QObject):
         g.show()
         g.raise_()
         g.repaint()
+        self._elapsed = 0
         self._clock.start()
         self._timer.start()
 
     def _tick(self) -> None:
-        progress = min(1.0, self._clock.elapsed() / self._duration)
+        self._elapsed += min(self._clock.restart(), MAX_STEP_MS)
+        progress = min(1.0, self._elapsed / self._duration)
         self._step(self._start + (self._end - self._start) * self._curve.valueForProgress(progress))
         if progress >= 1.0:
             self._timer.stop()

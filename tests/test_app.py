@@ -3,12 +3,20 @@ import os, sys, tempfile, time
 from pathlib import Path
 tmp = Path(tempfile.mkdtemp(prefix="fs-gui-"))
 os.environ["FILESHELF_HOME"] = str(tmp / "home")
+installed = Path.home() / ".fileshelf" / "tools"  # converters the app downloaded itself
+if installed.is_dir() and sys.platform != "win32":
+    (tmp / "home").mkdir(); (tmp / "home" / "tools").symlink_to(installed)
+bare = bool(os.environ.get("FILESHELF_BARE"))  # run before any converters are installed
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 OUT = tmp
 from PySide6.QtCore import QMimeData, QPointF, QRect, QRectF, Qt, QUrl
 from PySide6.QtGui import QColor, QDropEvent, QGuiApplication, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon, QMessageBox
-import animation, converters, storage, shelf_window, fileshelf
+import animation, converters, storage, shelf_window
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+loader = SourceFileLoader("fileshelf", str(Path(__file__).resolve().parents[1] / "fileshelf.pyw"))
+fileshelf = module_from_spec(spec_from_loader("fileshelf", loader)); loader.exec_module(fileshelf)
 from make_icon import make_icon
 app = QApplication([])
 fails = []
@@ -92,7 +100,7 @@ check("unknown icon position has fallback", w._icon_rect().isValid() and area.co
 
 # other PC: no converters yet
 real = converters.missing_tools
-check("finds all tools here", not real() and not w.setup_btn.isVisibleTo(w))
+check("offers setup on a bare computer" if bare else "finds all tools here", bool(real()) == bare and w.setup_btn.isVisibleTo(w) == bare, [t.name for t in real()])
 state = {"left": list(converters.TOOLS.values())}
 converters.missing_tools = lambda: list(state["left"])
 w._update_setup_button(); check("setup button offered", w.setup_btn.isVisibleTo(w))
@@ -102,7 +110,10 @@ def fake(args, env=None):
     tool = next(t for t in converters.TOOLS.values() if t.winget_id in args or t.brew[-1] in args)
     if tool.name == "Pandoc": raise converters.ConversionError("declined")
     state["left"].remove(tool)
-converters._run = fake
+converters._run = lambda *a, **k: fake(*a, **k) or ""
+def declined(): raise converters.ConversionError("declined")
+converters._install_pandoc_intel_mac = declined
+# a machine without Homebrew or winget would stop earlier, with its own message
 w.set_up_converters(); check("setup runs once", w._installing and not w.setup_btn.isEnabled())
 wait(lambda: not w.jobs)
 check("setup reports the one that failed", len(seen) == 1 and "Pandoc" in seen[0] and len(state["left"]) == 1, seen)
