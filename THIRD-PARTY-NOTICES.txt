@@ -1,0 +1,20 @@
+FileShelf includes the following open-source software.
+
+Qt 6.12.1, PySide6 6.12.1 and Shiboken6 6.12.1
+  Copyright (C) The Qt Company Ltd. and other contributors.
+  Used, unmodified, under the GNU Lesser General Public License version 3.
+  Licence text: licenses/LGPL-3.0.txt and licenses/GPL-3.0.txt
+  Source code: https://download.qt.io/official_releases/
+  To get the materials needed to rebuild FileShelf with a modified version of these
+  libraries, open an issue on the FileShelf GitHub page.
+
+Python 3.14
+  Copyright (c) Python Software Foundation.
+  Licence text: licenses/Python.txt
+
+PyInstaller 6.22.3 (bootloader)
+  GPL 2.0 with an exception that allows distributing bundled applications under any
+  licence. Licence text: licenses/PyInstaller.txt
+
+FFmpeg, ImageMagick, Pandoc and LibreOffice are not included. FileShelf can install
+them from their publishers with winget, and each has its own licence.

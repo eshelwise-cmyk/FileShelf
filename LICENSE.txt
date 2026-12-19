@@ -1,0 +1,13 @@
+FileShelf
+Copyright (c) 2026 the FileShelf author. All rights reserved.
+
+You may download and use FileShelf free of charge, for personal or business use.
+You may not sell it, or publish modified copies of it, without permission.
+
+Open-source components included in FileShelf keep their own licences, listed in
+THIRD-PARTY-NOTICES.txt. Nothing here limits your rights under those licences. You
+may modify the LGPL components for your own use, and reverse engineer FileShelf as
+needed to debug those modifications.
+
+FileShelf is provided "as is", without warranty of any kind. The author is not
+liable for any damage or loss of data arising from its use.
