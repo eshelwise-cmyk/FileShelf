@@ -1,5 +1,5 @@
 FileShelf
-Copyright (c) 2026 the FileShelf author. All rights reserved.
+Copyright (c) 2026 Eshel Wise. All rights reserved.
 
 You may download and use FileShelf free of charge, for personal or business use.
 You may not sell it, or publish modified copies of it, without permission.

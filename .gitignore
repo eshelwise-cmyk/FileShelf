@@ -1,0 +1,8 @@
+shelf/
+pending_delete.json
+fileshelf.log
+__pycache__/
+.venv/
+.lo-profile/
+build/
+dist/
