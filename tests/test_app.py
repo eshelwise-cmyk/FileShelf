@@ -80,7 +80,19 @@ check("reverses smoothly", abs(log[n][1] - before) < 0.2 and not w.isVisible() a
 w.toggle(); wait(lambda: w.isVisible()); pause(.1)
 w.grab().save(str(OUT / "shelf.png"))
 img = w.grab().toImage(); r = img.devicePixelRatio()
-check("background solid, corners round", img.pixelColor(int(170*r), int(5*r)).name() == "#1f2329" and img.pixelColor(0, 0).alpha() == 0)
+if sys.platform == "darwin":
+    old_glass = w._glass
+    try:
+        w._set_glass(0)
+        opaque = w.grab().toImage()
+        check("opaque glass setting, corners round", opaque.pixelColor(int(170*r), int(5*r)).alpha() == 255 and opaque.pixelColor(0, 0).alpha() == 0)
+        w._set_glass(100)
+        clear = w.grab().toImage()
+        check("glass slider changes background alpha", clear.pixelColor(int(170*r), int(5*r)).alpha() < 255 and clear.pixelColor(0, 0).alpha() == 0)
+    finally:
+        w._set_glass(old_glass)
+else:
+    check("background solid, corners round", img.pixelColor(int(170*r), int(5*r)).name() == "#1f2329" and img.pixelColor(0, 0).alpha() == 0)
 w.toggle(); wait(lambda: not A.running and not A.ghost.isVisible())
 
 # contact sheet of both directions
