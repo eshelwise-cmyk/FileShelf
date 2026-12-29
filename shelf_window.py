@@ -18,6 +18,7 @@ from PySide6.QtCore import (
     QSize,
     Qt,
     QThreadPool,
+    QSettings,
     QTimer,
     QUrl,
     Signal,
@@ -33,6 +34,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMenu,
+    QSlider,
     QMessageBox,
     QPushButton,
     QToolButton,
@@ -198,6 +200,8 @@ class ShelfWindow(QWidget):
         # A Mac would otherwise hide the shelf as soon as you click in Finder to grab a file.
         self.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow, True)
         self.setStyleSheet(STYLE)
+        self._glass_settings = QSettings('FileShelf', 'Appearance')
+        self._glass = max(0, min(100, self._glass_settings.value('glass', 35, type=int))) if system.IS_MAC else 0
         self.resize(340, 460)
 
         title = QLabel("FileShelf")
@@ -231,6 +235,20 @@ class ShelfWindow(QWidget):
         layout.addLayout(header)
         layout.addWidget(self.list, 1)
         layout.addWidget(self.setup_btn)
+        if system.IS_MAC:
+            glass_row = QHBoxLayout()
+            glass_label = QLabel('Glass')
+            glass_label.setObjectName('Status')
+            glass_row.addWidget(glass_label)
+            slider = QSlider(Qt.Orientation.Horizontal)
+            slider.setRange(0, 100)
+            slider.setValue(self._glass)
+            slider.setAccessibleName('Glass transparency')
+            slider.setToolTip('Adjust glass transparency; zero is opaque')
+            slider.valueChanged.connect(self._set_glass)
+            glass_row.addWidget(slider)
+            layout.addLayout(glass_row)
+            self._set_glass(self._glass)
         layout.addWidget(self.status)
 
         QShortcut(QKeySequence(Qt.Key.Key_Escape), self).activated.connect(self.close_shelf)
@@ -384,12 +402,20 @@ class ShelfWindow(QWidget):
 
         self._start("Moving the shelf", work)
 
+    def _set_glass(self, value: int) -> None:
+        self._glass = value
+        self._glass_settings.setValue('glass', value)
+        alpha = 255 - round(value * 0.85)
+        self.setStyleSheet(STYLE.replace('background: #171a1f;', f'background: rgba(23, 26, 31, {alpha});'))
+        self.update()
+
     def paintEvent(self, e) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setPen(QColor("#3a404a"))
-        p.setBrush(QColor("#1f2329"))
-        p.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 10, 10)
+        p.setBrush(QColor(31, 35, 41, 255 - round(self._glass * 1.35)))
+        radius = 16 if system.IS_MAC else 10
+        p.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), radius, radius)
 
     # Drag the frameless window by its empty areas.
     def mousePressEvent(self, e) -> None:

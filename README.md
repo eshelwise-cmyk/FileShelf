@@ -3,9 +3,11 @@
 A small shelf that lives in the Windows system tray or the Mac menu bar. Drop files on it, keep them there
 until you need them, and convert them to other formats. By Eshel Wise.
 
-**[Download](../../releases/latest)** for 64-bit Windows 10 and 11. It's free.
+**[Windows download](../../releases/latest)** for 64-bit Windows 10 and 11. It's free.
 
-> Version 1.0.0, the current download, is older than this source. It doesn't have linked files, DNxHR, EXR/DPX, frame
+**Mac:** [download a build from GitHub Actions](../../actions/workflows/check.yml). Open a successful run and select `FileShelf Mac Intel` for an Intel Mac or `FileShelf Mac Apple silicon` for an M-series Mac. GitHub requires sign-in to download artifacts; extract both ZIP layers if needed. The Windows release does not run on macOS.
+
+> Version 1.1.0 introduces adjustable macOS glass-style transparency. The previous 1.0.0 download is older than this source. It doesn't have linked files, DNxHR, EXR/DPX, frame
 > folders or R3D/ARRIRAW yet. [Build from source](#develop) to get them.
 >
 > The source also runs on Macs, both Intel and Apple silicon (M chips). It's tested automatically on both with macOS 15,
@@ -24,6 +26,8 @@ files, with winget on Windows or [Homebrew](https://brew.sh) on a Mac. Homebrew 
 On Intel Macs, Homebrew no longer offers ready-made downloads for everything, so this can take **over an hour**.
 
 ## Use
+
+On macOS, use the Glass slider to adjust shelf transparency. Zero is opaque; the setting persists across launches. This is a lightweight Qt glass-style effect, not Apple's native Liquid Glass or a live blur.
 
 - **Drop files in.** Small files are copied onto the shelf. Files and folders of 100 MB or more are *linked* (marked ↗):
   the shelf uses them from where they are, so they take no extra space. Your originals are never moved, changed or deleted.
