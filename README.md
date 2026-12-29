@@ -7,7 +7,7 @@ until you need them, and convert them to other formats. By Eshel Wise.
 
 **Mac:** [download a build from GitHub Actions](../../actions/workflows/check.yml). Open a successful run and select `FileShelf Mac Intel` for an Intel Mac or `FileShelf Mac Apple silicon` for an M-series Mac. GitHub requires sign-in to download artifacts; extract both ZIP layers if needed. The Windows release does not run on macOS.
 
-> Version 1.0.0, the current download, is older than this source. It doesn't have linked files, DNxHR, EXR/DPX, frame
+> Version 1.1.0 introduces adjustable macOS glass-style transparency. The previous 1.0.0 download is older than this source. It doesn't have linked files, DNxHR, EXR/DPX, frame
 > folders or R3D/ARRIRAW yet. [Build from source](#develop) to get them.
 >
 > The source also runs on Macs, both Intel and Apple silicon (M chips). It's tested automatically on both with macOS 15,
