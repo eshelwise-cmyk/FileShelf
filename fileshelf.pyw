@@ -12,7 +12,7 @@ import traceback
 import zlib
 from pathlib import Path
 
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import QSettings, QTimer
 from PySide6.QtGui import QCursor
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
@@ -159,6 +159,20 @@ def tray_test(app, report: Path) -> int:
         if system.IS_MAC:
             from mac_status import MacStatusItem
             status = MacStatusItem()
+            # Keep UI-test preferences separate even when invoking this on a real Mac.
+            QSettings.setDefaultFormat(QSettings.Format.IniFormat)
+            QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope,
+                              str(storage.DATA_DIR / "test-prefs"))
+            shelf = ShelfWindow(status.geometry)
+            shelf.open_settings()
+            prefs = shelf._settings_window
+            prefs.glass.setValue(66)
+            prefs.show_shelf.setChecked(False)
+            prefs_ok = (prefs.isVisible() and shelf._glass == 66
+                        and not shelf.show_shelf_on_launch()
+                        and shelf._glass_settings.value("glass", type=int) == 66)
+            prefs.close()
+            result["settings"] = prefs_ok
             calls = []
             status.configure(lambda: calls.append("toggle"), [("Open shelf", lambda: calls.append("open"))])
             status.target.clicked_(status.button)
@@ -168,7 +182,7 @@ def tray_test(app, report: Path) -> int:
                 try:
                     visible = status.is_visible()
                     result.update(visible=visible, callbacks=calls,
-                                  ok=visible and calls == ["toggle", "open"])
+                                  ok=visible and prefs_ok and calls == ["toggle", "open"])
                 except Exception as exc:
                     result["error"] = repr(exc)
                 finally:

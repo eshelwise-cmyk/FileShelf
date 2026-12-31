@@ -15,7 +15,7 @@ import system
 
 class SettingsWindow(QDialog):
     def __init__(self, shelf):
-        super().__init__(shelf)
+        super().__init__()
         self.shelf = shelf
         self.setWindowTitle("FileShelf Settings")
         self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
