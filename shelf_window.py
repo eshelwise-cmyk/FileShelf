@@ -46,6 +46,7 @@ import converters
 import sequences
 import storage
 import system
+from settings_window import SettingsWindow
 from animation import TrayAnimator
 from system import animations_enabled
 
@@ -194,6 +195,7 @@ class ShelfWindow(QWidget):
         self._animator = TrayAnimator(self)
         self._open = False
         self._installing = False
+        self._settings_window = None
 
         self.setWindowTitle("FileShelf")
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)  # round corners
@@ -209,6 +211,10 @@ class ShelfWindow(QWidget):
         folder_btn = QToolButton(text="📂")
         folder_btn.setToolTip("Open shelf folder")
         folder_btn.clicked.connect(self.open_folder)
+        settings_btn = QToolButton(text="⚙")
+        settings_btn.setToolTip("Settings")
+        settings_btn.setAccessibleName("Settings")
+        settings_btn.clicked.connect(self.open_settings)
         close_btn = QToolButton(text="✕")
         close_btn.setToolTip("Hide (Esc)")
         close_btn.clicked.connect(self.close_shelf)
@@ -216,6 +222,7 @@ class ShelfWindow(QWidget):
         header.addWidget(title)
         header.addStretch()
         header.addWidget(folder_btn)
+        header.addWidget(settings_btn)
         header.addWidget(close_btn)
 
         self.list = ShelfList()
@@ -236,18 +243,6 @@ class ShelfWindow(QWidget):
         layout.addWidget(self.list, 1)
         layout.addWidget(self.setup_btn)
         if system.IS_MAC:
-            glass_row = QHBoxLayout()
-            glass_label = QLabel('Glass')
-            glass_label.setObjectName('Status')
-            glass_row.addWidget(glass_label)
-            slider = QSlider(Qt.Orientation.Horizontal)
-            slider.setRange(0, 100)
-            slider.setValue(self._glass)
-            slider.setAccessibleName('Glass transparency')
-            slider.setToolTip('Adjust glass transparency; zero is opaque')
-            slider.valueChanged.connect(self._set_glass)
-            glass_row.addWidget(slider)
-            layout.addLayout(glass_row)
             self._set_glass(self._glass)
         layout.addWidget(self.status)
 
@@ -274,6 +269,20 @@ class ShelfWindow(QWidget):
 
         self._update_setup_button()
         self.refresh()
+
+    def open_settings(self) -> None:
+        if self._settings_window is None:
+            self._settings_window = SettingsWindow(self)
+        self._settings_window.refresh()
+        self._settings_window.show()
+        self._settings_window.raise_()
+        self._settings_window.activateWindow()
+
+    def show_shelf_on_launch(self) -> bool:
+        return self._glass_settings.value("show_on_launch", True, type=bool)
+
+    def set_show_shelf_on_launch(self, value: bool) -> None:
+        self._glass_settings.setValue("show_on_launch", value)
 
     # ---------------------------------------------------------- showing
 
@@ -350,6 +359,8 @@ class ShelfWindow(QWidget):
             "Setting up converters…" if self._installing else "Set up converters"
         )
         self.setup_btn.setVisible(self._installing or bool(converters.missing_tools()))
+        if self._settings_window is not None:
+            self._settings_window.refresh()
 
     def set_up_converters(self) -> None:
         if self._installing:

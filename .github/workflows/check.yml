@@ -55,7 +55,17 @@ jobs:
       - name: Install the converters the way the app's button does
         if: always()
         run: |
-          "${{ matrix.app }}" --install-converters install.json || true
+          if [ "$RUNNER_OS" = macOS ]; then export FILESHELF_TEST_MANAGED_CONVERTERS=1; fi
+          code=0; "${{ matrix.app }}" --install-converters install.json || code=$?
+          cat install.json
+          if [ "$RUNNER_OS" = macOS ]; then
+            test -x "$HOME/.fileshelf/tools/media-env/bin/magick"
+            test -x "$HOME/.fileshelf/tools/media-env/bin/ffmpeg"
+            test -x "$HOME/.fileshelf/tools/media-env/bin/ffprobe"
+            "$HOME/.fileshelf/tools/media-env/bin/magick" -version
+            "$HOME/.fileshelf/tools/media-env/bin/ffmpeg" -version
+            "$HOME/.fileshelf/tools/media-env/bin/ffprobe" -version
+          fi
           python .github/report.py install.json
       - name: Where Pandoc went
         if: runner.os == 'Windows'

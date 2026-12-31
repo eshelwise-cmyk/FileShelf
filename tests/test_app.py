@@ -9,7 +9,7 @@ if installed.is_dir() and sys.platform != "win32":
 bare = bool(os.environ.get("FILESHELF_BARE"))  # run before any converters are installed
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 OUT = tmp
-from PySide6.QtCore import QMimeData, QPointF, QRect, QRectF, Qt, QUrl
+from PySide6.QtCore import QSettings, QMimeData, QPointF, QRect, QRectF, Qt, QUrl
 from PySide6.QtGui import QColor, QDropEvent, QGuiApplication, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon, QMessageBox
 import animation, converters, storage, shelf_window
@@ -18,6 +18,8 @@ from importlib.util import module_from_spec, spec_from_loader
 loader = SourceFileLoader("fileshelf", str(Path(__file__).resolve().parents[1] / "fileshelf.pyw"))
 fileshelf = module_from_spec(spec_from_loader("fileshelf", loader)); loader.exec_module(fileshelf)
 from make_icon import make_icon
+QSettings.setDefaultFormat(QSettings.Format.IniFormat)
+QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, str(tmp / "prefs"))
 app = QApplication([])
 fails = []
 def check(name, ok, info=""):
@@ -34,6 +36,17 @@ print("animations on in Windows:", __import__("system").animations_enabled())
 shelf_window.animations_enabled = lambda: True
 tray = QSystemTrayIcon(make_icon()); tray.show(); pause(0.4)
 w = shelf_window.ShelfWindow(tray.geometry)
+w.open_settings()
+prefs = w._settings_window
+check("settings dialog opens", prefs.isVisible())
+prefs.show_shelf.setChecked(False)
+check("launch preference saved", not w.show_shelf_on_launch())
+prefs.show_shelf.setChecked(True)
+if sys.platform == "darwin":
+    prefs.glass.setValue(70)
+    check("glass slider updates shelf", w._glass == 70 and w._glass_settings.value("glass", type=int) == 70)
+    prefs.glass.setValue(0)
+prefs.close()
 print("tray icon at", tray.geometry(), "used", w._icon_rect(), "screens", [(s.geometry(), s.devicePixelRatio()) for s in app.screens()])
 
 # a real drop event from outside adds files
@@ -80,19 +93,7 @@ check("reverses smoothly", abs(log[n][1] - before) < 0.2 and not w.isVisible() a
 w.toggle(); wait(lambda: w.isVisible()); pause(.1)
 w.grab().save(str(OUT / "shelf.png"))
 img = w.grab().toImage(); r = img.devicePixelRatio()
-if sys.platform == "darwin":
-    old_glass = w._glass
-    try:
-        w._set_glass(0)
-        opaque = w.grab().toImage()
-        check("opaque glass setting, corners round", opaque.pixelColor(int(170*r), int(5*r)).alpha() == 255 and opaque.pixelColor(0, 0).alpha() == 0)
-        w._set_glass(100)
-        clear = w.grab().toImage()
-        check("glass slider changes background alpha", clear.pixelColor(int(170*r), int(5*r)).alpha() < 255 and clear.pixelColor(0, 0).alpha() == 0)
-    finally:
-        w._set_glass(old_glass)
-else:
-    check("background solid, corners round", img.pixelColor(int(170*r), int(5*r)).name() == "#1f2329" and img.pixelColor(0, 0).alpha() == 0)
+check("background solid, corners round", img.pixelColor(int(170*r), int(5*r)).name() == "#1f2329" and img.pixelColor(0, 0).alpha() == 0)
 w.toggle(); wait(lambda: not A.running and not A.ghost.isVisible())
 
 # contact sheet of both directions
@@ -125,6 +126,9 @@ def fake(args, env=None):
 converters._run = lambda *a, **k: fake(*a, **k) or ""
 def declined(): raise converters.ConversionError("declined")
 converters._install_pandoc_intel_mac = declined
+def fake_media(tool):
+    state["left"].remove(tool)
+converters._install_mac_media = fake_media
 # a machine without Homebrew or winget would stop earlier, with its own message
 w.set_up_converters(); check("setup runs once", w._installing and not w.setup_btn.isEnabled())
 wait(lambda: not w.jobs)

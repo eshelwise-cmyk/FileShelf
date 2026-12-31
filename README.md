@@ -21,13 +21,11 @@ your PC". Choose **More info**, then **Run anyway**.
 **Mac** (tested on macOS 15): unzip, and move FileShelf to Applications. The app isn't notarized by Apple, so the
 first time, open it, then go to **System Settings > Privacy & Security** and choose **Open Anyway**.
 
-If the shelf shows **Set up converters**, click it. FileShelf installs the free programs it uses to convert
-files, with winget on Windows or [Homebrew](https://brew.sh) on a Mac. Homebrew has to be installed first.
-On Intel Macs, Homebrew no longer offers ready-made downloads for everything, so this can take **over an hour**.
+Use **Settings → Converters** (or **Set up converters** on the shelf) to install missing tools. Windows uses winget. On macOS, FFmpeg and ImageMagick use native prebuilt conda-forge packages in FileShelf's private tools folder, so they do not need Homebrew. Intel Pandoc uses its publisher's verified download; other tools may use Homebrew where needed. Converter downloads may take several minutes.
 
 ## Use
 
-On macOS, use the Glass slider to adjust shelf transparency. Zero is opaque; the setting persists across launches. This is a lightweight Qt glass-style effect, not Apple's native Liquid Glass or a live blur.
+Click the gear icon or choose Settings from the menu bar menu. On macOS, use the Glass slider to adjust shelf transparency. Settings also offers opening FileShelf at login (macOS 13+), showing the shelf on launch, storage location, and converter status. Zero is opaque; the setting persists across launches. This is a lightweight Qt glass-style effect, not Apple's native Liquid Glass or a live blur.
 
 - **Drop files in.** Small files are copied onto the shelf. Files and folders of 100 MB or more are *linked* (marked ↗):
   the shelf uses them from where they are, so they take no extra space. Your originals are never moved, changed or deleted.

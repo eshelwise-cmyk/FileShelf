@@ -1,2 +1,3 @@
 PySide6-Essentials>=6.8
 pyobjc-framework-Cocoa>=11; sys_platform == "darwin"
+pyobjc-framework-ServiceManagement>=11; sys_platform == "darwin"

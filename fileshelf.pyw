@@ -116,6 +116,7 @@ def main() -> int:
     server.newConnection.connect(on_connection)
     actions = [
         ("Open shelf", window.open_shelf),
+        ("Settings…", window.open_settings),
         ("Open shelf folder", window.open_folder),
         ("Move shelf to another drive…", window.choose_location),
         ("Set up converters…", window.set_up_converters),
@@ -146,7 +147,8 @@ def main() -> int:
         tray.activated.connect(on_click)
         _log("Qt system tray item created")
 
-    QTimer.singleShot(300, window.open_shelf)
+    if window.show_shelf_on_launch():
+        QTimer.singleShot(300, window.open_shelf)
     return app.exec()
 
 

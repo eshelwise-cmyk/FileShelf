@@ -17,4 +17,7 @@ PyInstaller 6.22.3 (bootloader)
   licence. Licence text: licenses/PyInstaller.txt
 
 FFmpeg, ImageMagick, Pandoc and LibreOffice are not included. FileShelf can install
-them from their publishers with winget, and each has its own licence.
+them from their publishers or package registries; each has its own licence.
+On macOS, the media converter installer downloads micromamba (BSD-3-Clause) and
+conda-forge media packages into a user-local environment. See https://mamba.readthedocs.io/
+and https://conda-forge.org/ for project information.

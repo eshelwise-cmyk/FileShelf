@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import glob
 import hashlib
+import json
+import tarfile
 import os
 import platform
 import re
@@ -106,6 +108,13 @@ TOOLS: dict[str, Tool] = {
 
 def find_tool(key: str) -> str:
     tool = TOOLS[key]
+    if system.IS_MAC and key in {"magick", "ffmpeg"}:
+        managed = DATA_DIR / "tools" / "media-env" / "bin" / tool.exe
+        if managed.is_file() and os.access(managed, os.X_OK):
+            if key != "ffmpeg" or (managed.parent / "ffprobe").is_file():
+                return str(managed)
+        if os.environ.get("FILESHELF_TEST_MANAGED_CONVERTERS") == "1":
+            raise ToolMissing(f"{tool.name} is not installed in FileShelf's private environment.")
     found = shutil.which(tool.exe, path=system.tool_path())
     if found:
         return found
@@ -169,16 +178,97 @@ def _install_pandoc_intel_mac() -> None:
         package.unlink(missing_ok=True)
 
 
+# macOS media converters use conda-forge's prebuilt native packages rather than
+# unsupported Homebrew source builds. Nothing is added to PATH or the user's shell.
+_MAMBA_API = "https://api.anaconda.org/package/conda-forge/micromamba"
+_CONDA_CHANNEL = "https://conda.anaconda.org/conda-forge"
+_MEDIA_PACKAGES = {"magick": "imagemagick", "ffmpeg": "ffmpeg=*=gpl_*"}
+_MEDIA_INSTALL_LOCK = threading.Lock()
+
+
+def _curl_download(url: str, destination: Path) -> None:
+    _run(["/usr/bin/curl", "--fail", "--silent", "--show-error", "--location",
+          "--proto", "=https", "--proto-redir", "=https", "--retry", "2",
+          "--connect-timeout", "30", "--output", str(destination), url])
+
+
+def _micromamba(tools: Path) -> Path:
+    executable = tools / "micromamba"
+    if executable.is_file() and os.access(executable, os.X_OK):
+        return executable
+    arch = {"x86_64": "osx-64", "arm64": "osx-arm64"}.get(platform.machine())
+    if not arch:
+        raise ConversionError("This Mac architecture is not supported by the converter installer.")
+    with tempfile.TemporaryDirectory(prefix="mamba-", dir=tools) as tmp:
+        tmp = Path(tmp)
+        metadata = tmp / "metadata.json"
+        _curl_download(_MAMBA_API, metadata)
+        records = json.loads(metadata.read_text()).get("files", [])
+        candidates = [
+            entry for entry in records
+            if re.fullmatch(arch + r"/micromamba-[A-Za-z0-9_.-]+\.tar\.bz2", entry.get("basename", ""))
+            and "main" in entry.get("labels", [])
+            and re.fullmatch(r"[0-9a-fA-F]{64}", entry.get("sha256") or "")
+        ]
+        if not candidates:
+            raise ConversionError("The official micromamba package or SHA-256 checksum is unavailable.")
+        selected = max(candidates, key=lambda entry: entry.get("upload_time", ""))
+        archive = tmp / "micromamba.tar.bz2"
+        _curl_download(_CONDA_CHANNEL + "/" + selected["basename"], archive)
+        with archive.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        if digest != selected["sha256"].lower():
+            raise ConversionError("The micromamba download failed its checksum check.")
+        # Extract just the regular binary, never unpack arbitrary archive paths.
+        with tarfile.open(archive, "r:bz2") as package:
+            member = package.getmember("bin/micromamba")
+            if not member.isfile():
+                raise ConversionError("Invalid micromamba package.")
+            source = package.extractfile(member)
+            with source, (tmp / "micromamba").open("wb") as dest:
+                shutil.copyfileobj(source, dest)
+        candidate = tmp / "micromamba"
+        candidate.chmod(0o755)
+        _run([str(candidate), "--version"])
+        candidate.replace(executable)
+    return executable
+
+
+def _install_mac_media(tool: Tool) -> None:
+    with _MEDIA_INSTALL_LOCK:
+        tools = DATA_DIR / "tools"
+        tools.mkdir(parents=True, exist_ok=True)
+        mamba = _micromamba(tools)
+        prefix = tools / "media-env"
+        operation = "install" if (prefix / "conda-meta" / "history").is_file() else "create"
+        # Install both missing media tools in one transaction to avoid repeated solves.
+        keys = [key for key in _MEDIA_PACKAGES if TOOLS[key] in missing_tools()]
+        if not keys:
+            return
+        _run([str(mamba), "--no-rc", "--root-prefix", str(tools / "mamba-root"),
+              operation, "--yes", "--prefix", str(prefix), "--override-channels",
+              "--channel", _CONDA_CHANNEL, *[_MEDIA_PACKAGES[key] for key in keys]])
+        for key in keys:
+            path = prefix / "bin" / TOOLS[key].exe
+            _run([str(path), "-version"])
+            if key == "ffmpeg":
+                _run([str(path.with_name("ffprobe")), "-version"])
+
+
 def install_tool(tool: Tool) -> None:
-    """Install one converter with the system's package manager (winget or Homebrew)."""
+    """Install a missing converter from its supported package source."""
+    if tool not in missing_tools():
+        return
     error = ""
     try:
-        if tool.exe == "pandoc" and system.IS_MAC and platform.machine() == "x86_64":
+        if system.IS_MAC and tool.exe in _MEDIA_PACKAGES:
+            _install_mac_media(tool)
+        elif tool.exe == "pandoc" and system.IS_MAC and platform.machine() == "x86_64":
             _install_pandoc_intel_mac()
         else:
             command = _install_command(tool)
             error = _run(command).strip()[-300:]  # shown only if it can't be found afterwards
-    except (ConversionError, OSError) as e:
+    except (ConversionError, OSError, ValueError, KeyError, tarfile.TarError) as e:
         error = str(e)
     if tool in missing_tools():  # "already installed" can be reported as a failure too
         raise ConversionError(f"{tool.name} could not be installed.\n{error}".strip())
