@@ -5,6 +5,7 @@ Run with:  pythonw fileshelf.pyw
 
 from __future__ import annotations
 
+import datetime
 import json
 import sys
 import traceback
@@ -28,10 +29,17 @@ SERVER_NAME = f"FileShelf-{zlib.crc32(str(storage.DATA_DIR).lower().encode()):08
 LOG_FILE = storage.DATA_DIR / "fileshelf.log"
 
 
+def _log(message: str) -> None:
+    try:
+        with LOG_FILE.open("a", encoding="utf-8") as f:
+            f.write(f"{datetime.datetime.now().isoformat(timespec='seconds')} {message}\n")
+    except OSError:
+        pass
+
+
 def _log_exception(exc_type, exc, tb) -> None:
     # There's no console, so crashes go to a log file instead of vanishing.
-    with open(LOG_FILE, "a", encoding="utf-8") as f:
-        f.write("".join(traceback.format_exception(exc_type, exc, tb)) + "\n")
+    _log("".join(traceback.format_exception(exc_type, exc, tb)))
 
 
 def install_converters(report: Path) -> int:
@@ -57,8 +65,13 @@ def main() -> int:
         return install_converters(Path(sys.argv[2]))
 
     app = QApplication(sys.argv)
+    _log(f"Starting FileShelf on {sys.platform}")
     app.setApplicationName("FileShelf")
     app.setQuitOnLastWindowClosed(False)
+
+    # Test the actual packaged menu bar item without touching a user's shelf.
+    if len(sys.argv) == 3 and sys.argv[1] == "--tray-test":
+        return tray_test(app, Path(sys.argv[2]))
 
     # Already running? Ask that copy to show its shelf, then exit.
     probe = QLocalSocket()
@@ -72,14 +85,27 @@ def main() -> int:
     server = QLocalServer()
     server.listen(SERVER_NAME)
 
-    if not QSystemTrayIcon.isSystemTrayAvailable():
-        QMessageBox.critical(None, "FileShelf", "No system tray is available.")
-        return 1
-
     icon = make_icon()
     app.setWindowIcon(icon)
-    tray = QSystemTrayIcon(icon)
-    window = ShelfWindow(tray.geometry)
+    native = None
+    if system.IS_MAC:
+        try:
+            from mac_status import MacStatusItem
+            native = MacStatusItem()
+        except Exception as exc:
+            _log(f"Native menu bar item failed; using Qt: {exc!r}")
+
+    tray = None
+    if native is None:
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            _log("System tray unavailable")
+            QMessageBox.critical(None, "FileShelf", "No system tray is available.")
+            return 1
+        tray = QSystemTrayIcon(icon)
+        tray.setToolTip("FileShelf: drop files to keep or convert")
+        tray.show()
+
+    window = ShelfWindow(native.geometry if native else tray.geometry)
 
     def on_connection() -> None:
         conn = server.nextPendingConnection()
@@ -88,29 +114,77 @@ def main() -> int:
         window.open_shelf()
 
     server.newConnection.connect(on_connection)
+    actions = [
+        ("Open shelf", window.open_shelf),
+        ("Open shelf folder", window.open_folder),
+        ("Move shelf to another drive…", window.choose_location),
+        ("Set up converters…", window.set_up_converters),
+        (None, None),
+        ("Quit", app.quit),
+    ]
+    if native is not None:
+        native.configure(window.toggle, actions)
+        app.aboutToQuit.connect(native.close)
+        _log("Native AppKit menu bar item created")
+        QTimer.singleShot(1500, lambda: _log(f"Native menu bar item visible: {native.is_visible()}"))
+    else:
+        menu = QMenu()
+        for title, callback in actions:
+            if title is None:
+                menu.addSeparator()
+            else:
+                menu.addAction(title, callback)
+        if not system.IS_MAC:
+            tray.setContextMenu(menu)
 
-    menu = QMenu()
-    menu.addAction("Open shelf", window.open_shelf)
-    menu.addAction("Open shelf folder", window.open_folder)
-    menu.addAction("Move shelf to another drive…", window.choose_location)
-    menu.addAction("Set up converters…", window.set_up_converters)
-    menu.addSeparator()
-    menu.addAction("Quit", app.quit)
+        def on_click(reason) -> None:
+            if reason == QSystemTrayIcon.ActivationReason.Trigger:
+                window.toggle()
+            elif system.IS_MAC and reason == QSystemTrayIcon.ActivationReason.Context:
+                menu.popup(QCursor.pos())
 
-    tray.setToolTip("FileShelf: drop files to keep or convert")
-    if not system.IS_MAC:
-        tray.setContextMenu(menu)  # on a Mac this would replace the normal click
+        tray.activated.connect(on_click)
+        _log("Qt system tray item created")
 
-    def on_click(reason) -> None:
-        if reason == QSystemTrayIcon.ActivationReason.Trigger:
-            window.toggle()
-        elif system.IS_MAC and reason == QSystemTrayIcon.ActivationReason.Context:
-            menu.popup(QCursor.pos())
-
-    tray.activated.connect(on_click)
-    tray.show()
-    QTimer.singleShot(300, window.open_shelf)  # once Windows has placed the icon
+    QTimer.singleShot(300, window.open_shelf)
     return app.exec()
+
+
+def tray_test(app, report: Path) -> int:
+    """Exercise the actual AppKit status item from inside the frozen app."""
+    result = {"ok": False, "backend": "AppKit" if system.IS_MAC else "Qt"}
+    try:
+        if system.IS_MAC:
+            from mac_status import MacStatusItem
+            status = MacStatusItem()
+            calls = []
+            status.configure(lambda: calls.append("toggle"), [("Open shelf", lambda: calls.append("open"))])
+            status.target.clicked_(status.button)
+            native_menu_item = status.menu.itemAtIndex_(0)
+            status.target.chosen_(native_menu_item)
+            def check():
+                try:
+                    visible = status.is_visible()
+                    result.update(visible=visible, callbacks=calls,
+                                  ok=visible and calls == ["toggle", "open"])
+                except Exception as exc:
+                    result["error"] = repr(exc)
+                finally:
+                    status.close()
+                    app.quit()
+        else:
+            tray = QSystemTrayIcon(make_icon())
+            tray.show()
+            def check():
+                result.update(visible=tray.isVisible(), ok=tray.isVisible())
+                tray.hide()
+                app.quit()
+        QTimer.singleShot(1500, check)
+        app.exec()
+    except Exception as exc:
+        result["error"] = repr(exc)
+    report.write_text(json.dumps(result, indent=2), encoding="utf-8")
+    return 0 if result["ok"] else 1
 
 
 if __name__ == "__main__":

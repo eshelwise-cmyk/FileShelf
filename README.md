@@ -10,7 +10,7 @@ until you need them, and convert them to other formats. By Eshel Wise.
 > Version 1.1.0 introduces adjustable macOS glass-style transparency. The previous 1.0.0 download is older than this source. It doesn't have linked files, DNxHR, EXR/DPX, frame
 > folders or R3D/ARRIRAW yet. [Build from source](#develop) to get them.
 >
-> The source also runs on Macs, both Intel and Apple silicon (M chips). It's tested automatically on both with macOS 15,
+> On macOS, FileShelf uses a native AppKit menu bar item, with the Qt tray as a fallback. The source also runs on Macs, both Intel and Apple silicon (M chips). It's tested automatically on both with macOS 15,
 > but nobody has used it by hand on a Mac yet. Please report anything odd.
 
 ## Install
@@ -101,7 +101,7 @@ python fileshelf.pyw
 - `storage.py`: what's on the shelf; `system.py`: differences between Windows and macOS
 - `converters.py`, `media.py`, `sequences.py`, `raw.py`: the conversions
 
-Crashes are written to `.fileshelf/fileshelf.log` in your user folder.
+Startup diagnostics and crashes are written to `.fileshelf/fileshelf.log` in your user folder.
 
 ## Licence
 

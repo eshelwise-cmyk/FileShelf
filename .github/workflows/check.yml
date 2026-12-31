@@ -35,6 +35,12 @@ jobs:
       - name: Build the app
         run: |
           if [ "$RUNNER_OS" = Windows ]; then powershell -ExecutionPolicy Bypass -File build.ps1; else bash build_mac.sh; fi
+      - name: Test packaged native menu bar item
+        if: runner.os == 'macOS'
+        run: |
+          export FILESHELF_HOME="$(mktemp -d)"
+          code=0; "${{ matrix.app }}" --tray-test tray-test.json || code=$?
+          cat tray-test.json; python .github/report.py tray-test.json; exit $code
       - uses: actions/upload-artifact@v4
         with:
           name: FileShelf ${{ matrix.name }}
