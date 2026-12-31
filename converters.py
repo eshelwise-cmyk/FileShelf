@@ -9,8 +9,6 @@ from __future__ import annotations
 
 import glob
 import hashlib
-import json
-import tarfile
 import os
 import platform
 import re
@@ -180,7 +178,7 @@ def _install_pandoc_intel_mac() -> None:
 
 # macOS media converters use conda-forge's prebuilt native packages rather than
 # unsupported Homebrew source builds. Nothing is added to PATH or the user's shell.
-_MAMBA_API = "https://api.anaconda.org/package/conda-forge/micromamba"
+_MAMBA_RELEASE = "https://github.com/mamba-org/micromamba-releases/releases/download/2.10.0-1"
 _CONDA_CHANNEL = "https://conda.anaconda.org/conda-forge"
 _MEDIA_PACKAGES = {"magick": "imagemagick", "ffmpeg": "ffmpeg=*=gpl_*"}
 _MEDIA_INSTALL_LOCK = threading.Lock()
@@ -201,33 +199,18 @@ def _micromamba(tools: Path) -> Path:
         raise ConversionError("This Mac architecture is not supported by the converter installer.")
     with tempfile.TemporaryDirectory(prefix="mamba-", dir=tools) as tmp:
         tmp = Path(tmp)
-        metadata = tmp / "metadata.json"
-        _curl_download(_MAMBA_API, metadata)
-        records = json.loads(metadata.read_text()).get("files", [])
-        candidates = [
-            entry for entry in records
-            if re.fullmatch(arch + r"/micromamba-[A-Za-z0-9_.-]+\.tar\.bz2", entry.get("basename", ""))
-            and "main" in entry.get("labels", [])
-            and re.fullmatch(r"[0-9a-fA-F]{64}", entry.get("sha256") or "")
-        ]
-        if not candidates:
-            raise ConversionError("The official micromamba package or SHA-256 checksum is unavailable.")
-        selected = max(candidates, key=lambda entry: entry.get("upload_time", ""))
-        archive = tmp / "micromamba.tar.bz2"
-        _curl_download(_CONDA_CHANNEL + "/" + selected["basename"], archive)
-        with archive.open("rb") as stream:
-            digest = hashlib.file_digest(stream, "sha256").hexdigest()
-        if digest != selected["sha256"].lower():
-            raise ConversionError("The micromamba download failed its checksum check.")
-        # Extract just the regular binary, never unpack arbitrary archive paths.
-        with tarfile.open(archive, "r:bz2") as package:
-            member = package.getmember("bin/micromamba")
-            if not member.isfile():
-                raise ConversionError("Invalid micromamba package.")
-            source = package.extractfile(member)
-            with source, (tmp / "micromamba").open("wb") as dest:
-                shutil.copyfileobj(source, dest)
         candidate = tmp / "micromamba"
+        checksum = tmp / "micromamba.sha256"
+        url = f"{_MAMBA_RELEASE}/micromamba-{arch}"
+        _curl_download(url + ".sha256", checksum)
+        expected = checksum.read_text().strip().split()[0]
+        if not re.fullmatch(r"[0-9a-fA-F]{64}", expected):
+            raise ConversionError("Invalid checksum for the official micromamba release.")
+        _curl_download(url, candidate)
+        with candidate.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        if digest != expected.lower():
+            raise ConversionError("The micromamba download failed its checksum check.")
         candidate.chmod(0o755)
         _run([str(candidate), "--version"])
         candidate.replace(executable)
@@ -268,7 +251,7 @@ def install_tool(tool: Tool) -> None:
         else:
             command = _install_command(tool)
             error = _run(command).strip()[-300:]  # shown only if it can't be found afterwards
-    except (ConversionError, OSError, ValueError, KeyError, tarfile.TarError) as e:
+    except (ConversionError, OSError, ValueError, IndexError) as e:
         error = str(e)
     if tool in missing_tools():  # "already installed" can be reported as a failure too
         raise ConversionError(f"{tool.name} could not be installed.\n{error}".strip())
