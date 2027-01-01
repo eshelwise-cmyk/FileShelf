@@ -17,6 +17,12 @@ from pathlib import Path
 
 tmp = Path(tempfile.mkdtemp(prefix="fs-files-")).resolve()
 os.environ["FILESHELF_HOME"] = str(tmp / "home")
+# Keep test shelf data isolated while sharing the real, already-installed tools.
+installed = Path.home() / ".fileshelf" / "tools"
+if installed.is_dir() and sys.platform != "win32":
+    (tmp / "home").mkdir()
+    (tmp / "home" / "tools").symlink_to(installed)
+
 (tmp / "system temp").mkdir()
 tempfile.tempdir = str(tmp / "system temp")  # so the test's own files don't count as temporary
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))

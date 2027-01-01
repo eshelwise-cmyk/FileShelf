@@ -2,6 +2,12 @@
 import hashlib, json, os, re, subprocess, sys, tempfile, time
 from pathlib import Path
 tmp = Path(tempfile.mkdtemp(prefix="fs-q-")); os.environ["FILESHELF_HOME"] = str(tmp / "home")
+# Keep test shelf data isolated while sharing the real, already-installed tools.
+installed = Path.home() / ".fileshelf" / "tools"
+if installed.is_dir() and sys.platform != "win32":
+    (tmp / "home").mkdir()
+    (tmp / "home" / "tools").symlink_to(installed)
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import converters as c, media, storage
 ff, im = c.find_tool("ffmpeg"), c.find_tool("magick")
